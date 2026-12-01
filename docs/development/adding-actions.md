@@ -262,6 +262,154 @@ via `context["auth_user_obj"]` without making redundant database queries.
 
 ---
 
+## Calling Core Actions Efficiently
+
+An action is never a plain getter. Every call validates input, runs an
+authorization check (loading the user from the database) and dictizes
+whatever it returns. Depending on parameters, it may also query Solr. A single
+call is cheap, but the costs add up quickly when actions are called from
+helpers or templates on list pages. See [Avoid Actions in
+Loops](template-helpers.md#avoid-actions-in-loops) for alternatives.
+
+### Disable Expensive Defaults
+
+`organization_show` and `group_show` include a lot of data by default, and
+some of it requires additional Solr queries:
+
+| Parameter               | Default | Cost                                                                          |
+|:------------------------|:--------|:------------------------------------------------------------------------------|
+| `include_dataset_count` | `True`  | A Solr query for the number of datasets in the group.                         |
+| `include_groups`        | `True`  | `get_group_dataset_counts()`: a facet query over **the whole search index**. |
+| `include_extras`        | `True`  | Group extras.                                                                 |
+| `include_followers`     | `True`  | Follower count.                                                               |
+| `include_users`         | depends | Group members. Enabled by default when `ckan.auth.public_user_details` is on. |
+
+`include_groups` is the most deceptive one. It sounds like a list of parent
+names, but to build that list CKAN pre-computes dataset counts for all groups
+with a facet query over the whole index. The query runs even when the group
+has no parents, and it gets slower as the portal grows.
+
+/// admonition | Pass only flags you need
+    type: tip
+
+Always pass the `include_*` flags you don't need as `False`, and check the
+actual defaults in `ckan/logic/action/get.py` instead of assuming them.
+
+///
+
+=== "Legacy (Defaults)"
+
+    ```python
+    def myextension_org_title(org_id: str) -> str:
+        org = tk.get_action("organization_show")({}, {"id": org_id}) # (1)!
+        return org["title"]
+    ```
+
+    1. Two Solr queries, extras and followers, just to read the title.
+
+=== "Modern (Explicit flags)"
+
+    ```python
+    def myextension_org_title(org_id: str) -> str:
+        org = tk.get_action("organization_show")({}, {
+            "id": org_id,
+            "include_dataset_count": False,
+            "include_groups": False,
+            "include_extras": False,
+            "include_followers": False,
+            "include_users": False,
+        })
+        return org["title"]
+    ```
+
+The same applies to list actions. `organization_list` and `group_list` with
+`all_fields=True` call `organization_show`/`group_show` for every item, and
+run the full-index facet query even with `include_dataset_count=False`. If
+you need only names, omit `all_fields`: names come from a single SQL query
+with the same search and sorting applied.
+
+### Search Results Are Limited
+
+`package_search` never returns everything by default:
+
+* **Rows**: without an explicit `rows` parameter, `package_search` returns 10
+  datasets. The maximum is `ckan.search.rows_max` (1000 by default).
+* **Facets**: every facet returns at most `search.facets.limit` values (50 by
+  default).
+
+Code that treats search results as complete silently breaks once the portal
+grows past these limits. Typical examples are counting facet values with
+`len()` and treating datasets missing from the results as private or
+deleted.
+
+=== "Legacy (Truncated results)"
+
+    ```python
+    def myextension_count_organizations() -> int:
+        result = tk.get_action("package_search")({}, {
+            "rows": 0,
+            "facet.field": '["owner_org"]',
+        })
+        return len(result["facets"]["owner_org"]) # (1)!
+
+    def myextension_visible_ids(ids: list[str]) -> set[str]:
+        result = tk.get_action("package_search")({}, {
+            "fq": "id:({})".format(" OR ".join(ids)), # (2)!
+        })
+        return {pkg["id"] for pkg in result["results"]}
+    ```
+
+    1. Never returns more than 50.
+    2. Without `rows`, only the first 10 datasets are returned and the rest
+       are treated as invisible.
+
+=== "Modern (Explicit limits)"
+
+    ```python
+    def myextension_count_organizations() -> int:
+        result = tk.get_action("package_search")({}, {
+            "rows": 0,
+            "facet.field": '["owner_org"]',
+            "facet.limit": -1, # (1)!
+        })
+        return len(result["facets"]["owner_org"])
+
+    def myextension_visible_ids(ids: list[str]) -> set[str]:
+        visible: set[str] = set()
+        batch_size = min(tk.config["ckan.search.rows_max"], 500) # (2)!
+        for start in range(0, len(ids), batch_size):
+            batch = ids[start:start + batch_size]
+            result = tk.get_action("package_search")({}, {
+                "fq": "id:({})".format(" OR ".join(batch)),
+                "rows": len(batch),
+                "fl": "id",
+            })
+            visible.update(pkg["id"] for pkg in result["results"])
+        return visible
+    ```
+
+    1. Return all facet values.
+    2. `package_search` never returns more than `ckan.search.rows_max`
+       rows, and Solr rejects queries with more than 1024 `OR` clauses by
+       default (`maxBooleanClauses`).
+
+/// admonition | Escape request values in Solr filters
+    type: warning
+
+Never insert values from the request into `fq` as is. A crafted URL can
+rewrite the filter. Wrap such values with `solr_literal`:
+
+```python
+from ckan.lib.search.query import solr_literal
+
+level = tk.request.args.get("level", "")
+fq = "vocab_level:{}".format(solr_literal(level))
+```
+
+///
+
+---
+
 ## Calling Actions from Within Actions
 
 When implementing specialized wrapper actions or grouping complex, multi-step
