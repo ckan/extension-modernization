@@ -123,3 +123,53 @@ omit = ["ckanext/myextension/tests/*", "ckanext/myextension/migration/*"]
 source = ["ckanext/myextension"]
 ```
 ///
+
+---
+
+## Test Suite Performance
+
+Use `--durations` to find the slowest phases of the test suite. Disable the
+cache provider, so the results are not affected by the previous run:
+
+```bash
+pytest --ckan-ini=test.ini --durations=40 -p no:cacheprovider
+```
+
+In CKAN extensions, the slowest phases are usually `setup`, not test bodies:
+loading plugins, building the Flask app and running migrations before every
+test. Most of it can be removed with fixtures:
+
+* [Reuse loaded plugins and the app](fixtures.md#reusing-loaded-plugins)
+  between tests with the same config.
+* [Run migrations once per
+  session](fixtures.md#clean_db-none-and-reset_db-ckantypesfixtureresetdb).
+* [Set call-time options with
+  `monkeypatch`](fixtures.md#ckan_config-ckantypesfixtureckanconfig) instead
+  of `ckan_config` marks.
+* [Merge parametrized cases](fixtures.md#parametrization) that check the same
+  data.
+* [Create only related objects that the test
+  needs](test-factories.md#the-factory-fixture-entity_factory).
+* [Mock real URLs in test data](test-factories.md#using-factoryfaker).
+
+/// admonition | Compare several runs
+    type: tip
+
+Once the suite takes about a minute or two, the difference between two runs
+of the same code can be larger than the effect of a small change. Compare
+the median of a few runs instead of a single run:
+
+```bash
+for i in 1 2 3; do pytest --ckan-ini=test.ini -p no:cacheprovider -q 2>&1 | tail -1; done
+```
+
+///
+
+/// admonition | Parallel execution
+    type: note
+
+`pytest-xdist` rarely works for CKAN extensions out of the box. All tests
+share one database and one Solr core, so parallel workers interfere with each
+other unless each of them gets its own database and core.
+
+///

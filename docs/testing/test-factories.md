@@ -116,6 +116,21 @@ class ProfileFactory(factories.CKANFactory):
     avatar = factory.Faker("image_url", width=120, height=120)
 ```
 
+/// admonition | Real URLs in test data
+    type: warning
+
+Tests must not reach real servers: it makes them slow, flaky and dependent on
+someone else's service. Such requests often go unnoticed, because the code
+catches `RequestException` and the test still passes.
+
+`factory.Faker("url")` produces URLs on real, randomly chosen domains. If any
+plugin sends a request to such URL (for example, to check the size of a new
+resource), every object created by the factory reaches the network. Use a
+reserved domain, like `https://example.com/...`, in test data, and mock
+responses (e.g. with `responses`) for code that calls external services.
+
+///
+
 #### Using `factory.LazyFunction` with `faker` instances
 
 If you need custom Faker configurations (like fetching unique values, or using
@@ -197,6 +212,22 @@ def test_multiple_files(file_factory: types.TestFactory):
 
     assert pdf["name"] == "document.pdf"
 ```
+
+/// admonition | Related objects multiply
+    type: tip
+
+Factories often create related objects: a dataset factory creates an
+organization, and a factory of comments creates a dataset (and with it, an
+organization). A test that creates 12 comments creates 12 datasets and 12
+organizations as well. When related objects don't matter for the test, create
+them once and pass them explicitly:
+
+```python
+def test_many_comments(comment_factory, package):
+    comments = comment_factory.create_batch(12, package_id=package["id"])
+```
+
+///
 
 ---
 
@@ -410,6 +441,18 @@ passing its full Python import path as `-f`/`--factory-class` argument:
 ```bash
 ckan generate fake-data -f ckanext.myextension.tests.conftest:FileFactory -n 3
 ```
+
+/// admonition | Data for profiling
+    type: tip
+
+Generated data is a convenient way to fill a local portal before
+[profiling pages](../development/performance.md#realistic-test-data). Make
+sure the factory reproduces the shape of production data, not only its
+volume: if production datasets belong to nested organizations, but the
+factory creates a new top-level organization for every dataset, the profile
+underestimates any code that walks the hierarchy.
+
+///
 
 ---
 

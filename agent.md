@@ -277,6 +277,20 @@ templates via the `h` global namespace.
 * **API Access Only**: Avoid executing direct SQL database queries
   (`Session.query`) inside helpers unless it's done for performance. Prefer
   query datasets via Solr actions (`package_search` / `package_show`).
+* **No Actions in Loops**: Helpers called per item (dataset cards, list rows)
+  must not call actions. Read small facts from the model (e.g.
+  `Group.get_parent_group_hierarchy`, `UserFollowingDataset.follower_count`)
+  and cache repeated lookups per request in `flask.g`.
+* **Disable Expensive Defaults**: When calling `organization_show` /
+  `group_show`, pass every unused `include_*` flag as `False`.
+  `include_groups=True` (the default) runs a facet query over the whole Solr
+  index.
+* **Complete Search Results**: Pass `"facet.limit": -1` when counting facet
+  values, and an explicit `rows` when treating `package_search` results as
+  complete. Wrap request values used in `fq` with `solr_literal`.
+* **Site-Wide Caching**: Cache statistics that are the same for all visitors
+  in Redis (key prefixed with `ckan.site_id`). Cache only data, never
+  translated labels or URLs.
 
 ---
 
@@ -507,4 +521,63 @@ Avoid these common development mistakes inside CKAN extension codebases.
   def dictize(self, *, include_details: bool = False):
       result = table_dictize(self, {})
       ...
+  ```
+
+### 6. Actions Inside Template Loops
+* **Bad**: Calling an action with default flags from a helper used in every search result card.
+  ```python
+  # BAD
+  def myextension_org_parents(org_id):
+      org = tk.get_action("organization_show")({}, {"id": org_id})
+      ...
+  ```
+* **Good**: Read only the needed fields from the model, and cache them for the request.
+  ```python
+  # GOOD
+  def myextension_org_parents(org_id):
+      org = model.Group.get(org_id)
+      return [{"name": p.name, "title": p.title} for p in org.get_parent_group_hierarchy(type=org.type)]
+  ```
+
+### 7. Rendering Blocks in Conditions
+* **Bad**: Calling `self.<block>()` in a condition renders the block (with all its helper calls) twice.
+  ```django
+  {# BAD #}
+  <div class="wrapper{% if self.secondary()|trim == '' %} no-nav{% endif %}">
+    {% block secondary %}...{% endblock %}
+  ```
+* **Good**: Render the block once and reuse the result.
+  ```django
+  {# GOOD #}
+  {% set secondary_html = self.secondary() %}
+  <div class="wrapper{% if secondary_html|trim == '' %} no-nav{% endif %}">
+    {{ secondary_html }}
+  ```
+
+### 8. Counting Truncated Facets
+* **Bad**: Counting facet values with `len()` without a facet limit (capped at 50 by `search.facets.limit`).
+  ```python
+  # BAD
+  result = tk.get_action("package_search")({}, {"rows": 0, "facet.field": '["owner_org"]'})
+  total = len(result["facets"]["owner_org"])
+  ```
+* **Good**: Request all facet values explicitly.
+  ```python
+  # GOOD
+  result = tk.get_action("package_search")({}, {"rows": 0, "facet.field": '["owner_org"]', "facet.limit": -1})
+  total = len(result["facets"]["owner_org"])
+  ```
+
+### 9. Config Marks for Call-Time Options
+* **Bad**: Using `@pytest.mark.ckan_config` for options read inside actions or validators, which forces plugins to reload.
+  ```python
+  # BAD
+  @pytest.mark.ckan_config("ckan.search.rows_max", 5)
+  def test_batches(): ...
+  ```
+* **Good**: Patch call-time options in the test body. Keep the mark for options read at plugin load time.
+  ```python
+  # GOOD
+  def test_batches(ckan_config, monkeypatch):
+      monkeypatch.setitem(ckan_config, "ckan.search.rows_max", 5)
   ```

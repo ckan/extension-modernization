@@ -119,3 +119,4 @@ For detailed syntax, code patterns, and implementation examples, refer to the in
 * [Signals](signals.md) — Event handling with `ISignal` interfaces.
 * [Template Helpers](template-helpers.md) — Exposing python helper functions to Jinja2 templates.
 * [Typing](typing.md) — Type hints, `@override` annotations, and static checking.
+* [Performance](performance.md) — Profiling pages and common causes of slow helpers, actions, and templates.

@@ -73,6 +73,7 @@ nav = [
                   "development/signals.md",
                   "development/template-helpers.md",
                   "development/typing.md",
+                  "development/performance.md",
   ] },
 
   { "Testing" = [

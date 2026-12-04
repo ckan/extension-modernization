@@ -379,6 +379,31 @@ available backend and test that restricts list of backends to cloud-backends,
 because it's checking validity of signed cloud-urls, which arno not implemented
 at all for filesystem or memory backend.
 
+/// admonition | Every case repeats the setup
+    type: tip
+
+A parametrized test repeats its whole setup, including `clean_db` and data
+creation, for every case. When cases only vary an input against the same data
+(sort orders, invalid values, full page vs. HTMX partial), a single test with a
+loop does the same checks with one setup. Pass the varying value as the
+message of `assert`, so that a failure still shows which case broke.
+
+```python
+def test_sort(dataset):
+    for sort, expected in [
+        ("created desc", ["third", "second", "first"]),
+        ("rating desc", ["second", "first", "third"]),
+    ]:
+        result = call_action("myextension_item_search", package_id=dataset["id"], sort=sort)
+        assert [i["name"] for i in result["results"]] == expected, sort
+```
+
+The trade-off is that the test stops at the first failing case. Keep tests
+separate when they check different behaviour using different data: merging
+them makes tests harder to read.
+
+///
+
 ---
 
 ## Common Fixtures
@@ -481,6 +506,26 @@ Never modify `ckan.plugins.toolkit.config` directly inside a test body, as it
 leaks configuration pollution across tests. Always use the
 `@pytest.mark.ckan_config` mark or modify the injected `ckan_config`
 dictionary.
+
+///
+
+/// admonition | Marks vs. `monkeypatch`
+    type: tip
+
+`ckan_config` mark is applied before plugins are loaded, which is required
+for options that plugins read at load time (in `update_config`, `configure`,
+or when registering blueprints). If an option is read when it's used (inside
+an action, validator or auth function), set it in the test body instead:
+
+```python
+def test_rows_limit(ckan_config, monkeypatch):
+    monkeypatch.setitem(ckan_config, "ckan.search.rows_max", 5)
+    ...
+```
+
+This matters when plugins are [reused between
+tests](#reusing-loaded-plugins): a test with its own mark reloads all plugins
+on the way in, and the next test reloads them again on the way out.
 
 ///
 
@@ -606,6 +651,43 @@ def clean_db(reset_db, migrate_db_for):
 
 ///
 
+/// admonition | Run migrations once per session
+    type: tip
+
+After the first reset in a session, `reset_db` only deletes rows and keeps
+existing tables together with their migration versions. Running migrations
+again after that changes nothing, but still costs alembic setup for every
+plugin and every test. Track migrated plugins and skip them until tables are
+dropped again:
+
+```python title="tests/conftest.py"
+from ckan import model
+
+_migrated: set[str] = set()
+
+
+@pytest.fixture
+def clean_db(reset_db, migrate_db_for):
+    if not model.repo.tables_created_and_initialised: # (1)!
+        _migrated.clear()
+
+    reset_db()
+
+    for plugin in ["myextension"]:
+        if plugin not in _migrated:
+            migrate_db_for(plugin)
+            _migrated.add(plugin)
+```
+
+1. Tables are dropped and created from scratch, so all migrations must run
+   again.
+
+If a migration inserts data (for example, default roles), `reset_db` removes
+these rows and a skipped migration won't restore them. Recreate such data in
+`clean_db` explicitly.
+
+///
+
 ---
 
 ### `clean_index: None` and `reset_index: ckan.types.FixtureResetIndex`
@@ -719,6 +801,44 @@ def test_action_and_helper():
     assert plugins.plugin_loaded("my_mock_plugin")
     # any other plugin from `ckan.plugins` is loaded as well
 ```
+
+///
+
+#### Reusing Loaded Plugins
+
+`with_plugins` calls `load_all()` before every test and `unload_all()` after
+it, and `app` builds a new Flask application on top of it. With a long list of
+plugins, this setup takes seconds and dominates the duration of the test
+suite, while test bodies themselves take milliseconds.
+
+If the suite is slow because of setup, override `with_plugins` and `app` in
+`conftest.py` with versions that keep plugins and the application loaded
+while the plugin list and the config stay the same:
+
+* Compute a key from `ckan.plugins`, plugins added by `with_plugins` mark and
+  the rest of the config. Load plugins and build the app only when the key
+  differs from the previous test.
+* Between tests, restore the config and reset registries that a test may have
+  patched: helpers (`h.load_plugin_helpers()`), actions
+  (`logic.clear_actions_cache()`), validators
+  (`logic.clear_validators_cache()`), auth functions
+  (`authz.clear_auth_functions_cache()`), package and group plugins, file
+  storages and app globals.
+* Create a new test client for every test, so that cookies and sessions don't
+  leak.
+* Always reload plugins for tests that use fake plugins (`provide_plugin`),
+  because different tests can register different classes under the same name.
+* Unload plugins before tests that don't request `with_plugins` or `app`, as
+  the original fixture does.
+
+/// admonition | What can still leak
+    type: warning
+
+Anything a plugin keeps outside the config and the registries listed above is
+shared between tests: module-level caches, `lru_cache` results, data in Redis.
+Check plugins for such state before enabling the cache, and use
+[`clean_redis`](#clean_redis-none-and-reset_redis-ckantypesfixtureresetredis)
+in tests that depend on cached values.
 
 ///
 
