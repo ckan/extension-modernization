@@ -232,11 +232,14 @@ package_dict = tk.get_action("package_show")(context, {"id": package_id})
 #### Automatic Context Population by `get_action`
 
 When you invoke an action through `get_action`, CKAN enriches the `context`
-dictionary by populating missing standard entries (such as `user` and
+dictionary by populating missing standard entries (such as `user`, `model` and
 `session`). Because `get_action` guarantees these keys are present in the
 context dictionary, your actions can safely access `context["session"]` or
 `context["user"]` directly without needing defensive `context.get(...)`
 fallbacks.
+
+This also mean that, when developing your extensions, there is no need
+to pass `model` or `session` everytime you call `toolkit.get_action`.
 
 ---
 
